@@ -11,6 +11,7 @@ export interface ModalProps {
   children: React.ReactNode;
   closeOnBackdrop?: boolean;
   className?: string;
+  backdropClassName?: string;
   bodyClassName?: string;
 }
 
@@ -23,6 +24,7 @@ export const Modal: React.FC<ModalProps> = ({
   children,
   closeOnBackdrop = true,
   className = "",
+  backdropClassName = "",
   bodyClassName = "",
 }) => {
   useEffect(() => {
@@ -40,7 +42,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   return (
     <div
-      className="modal-backdrop"
+      className={clsx("modal-backdrop", backdropClassName)}
       onClick={(e) => {
         if (closeOnBackdrop && e.target === e.currentTarget) {
           onClose();

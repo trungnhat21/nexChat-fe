@@ -5,8 +5,13 @@ import { createPost, deletePost, listPosts, setPostLike, updatePost as updatePos
 import type { FeedPost, PostDraft, PostPrivacy } from "../../../component/type/post";
 import PostInteractions from "../../../component/common/post-interactions";
 import Composer from "./Composer";
+import LiveSetupModal from "./LiveSetupModal";
+import LiveViewer from "./LiveViewer";
 import { confirmDelete } from "../../../utils/swal";
 import { HomeContext } from "../config";
+import { createLivestream, joinLivestream, listActiveLivestreams } from "../../../axios/livestreams";
+import type { LivestreamCredentials, LivestreamSummary } from "../../../component/type/livestream";
+import { useNotificationCenter } from "../notification-center-context";
 
 const VIDEO_MAX_BYTES = 25 * 1024 * 1024;
 const VIDEO_MIME_TYPES = new Set(["video/mp4", "video/webm"]);
@@ -119,6 +124,7 @@ function VideoCard({ post, media, canManage, updatePost, removePost, replacePost
 
 export default function VideoCenter() {
     const { user, announce } = useContext(HomeContext);
+    const { socket } = useNotificationCenter();
     const [posts, setPosts] = useState<FeedPost[]>([]);
     const [cursor, setCursor] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
@@ -132,6 +138,10 @@ export default function VideoCenter() {
     const [uploading, setUploading] = useState(false);
     const [uploadError, setUploadError] = useState("");
     const [privacy, setPrivacy] = useState<PostPrivacy>("public");
+    const [liveSetupOpen, setLiveSetupOpen] = useState(false);
+    const [liveSession, setLiveSession] = useState<{ session: LivestreamCredentials; mode: "host" | "viewer"; cameraId?: string; microphoneId?: string; cameraEnabled?: boolean; microphoneEnabled?: boolean } | null>(null);
+    const [activeLives, setActiveLives] = useState<LivestreamSummary[]>([]);
+    const [liveListError, setLiveListError] = useState("");
     const fileInput = useRef<HTMLInputElement>(null);
     const loadMoreSentinel = useRef<HTMLDivElement>(null);
     const previewUrl = useMemo(() => videoFile ? URL.createObjectURL(videoFile) : "", [videoFile]);
@@ -159,6 +169,48 @@ export default function VideoCenter() {
     }, []);
 
     useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
+
+    const refreshLives = useCallback(async () => {
+        try {
+            const result = await listActiveLivestreams();
+            setActiveLives(result.livestreams);
+            setLiveListError("");
+        } catch {
+            setLiveListError("Không tải được danh sách livestream.");
+        }
+    }, []);
+
+    useEffect(() => {
+        let active = true;
+        void listActiveLivestreams().then(result => {
+            if (active) setActiveLives(result.livestreams);
+        }).catch(() => {
+            if (active) setLiveListError("Không tải được danh sách livestream.");
+        });
+        return () => { active = false; };
+    }, []);
+
+    useEffect(() => {
+        if (!socket) return;
+        socket.on("livestream:discovery:changed", refreshLives);
+        return () => { socket.off("livestream:discovery:changed", refreshLives); };
+    }, [refreshLives, socket]);
+
+    async function beginLivestream(draft: { title: string; description: string; visibility: LivestreamSummary["visibility"]; cameraId: string; microphoneId: string; cameraEnabled: boolean; microphoneEnabled: boolean }) {
+        const session = await createLivestream({ title: draft.title, description: draft.description, visibility: draft.visibility });
+        setLiveSession({ session, mode: "host", cameraId: draft.cameraId, microphoneId: draft.microphoneId, cameraEnabled: draft.cameraEnabled, microphoneEnabled: draft.microphoneEnabled });
+    }
+
+    async function watchLivestream(livestream: LivestreamSummary) {
+        try {
+            const session = await joinLivestream(livestream.id);
+            const isHost = Boolean(user && user.id === livestream.host.id);
+            setLiveSession({ session, mode: isHost ? "host" : "viewer" });
+        } catch {
+            setLiveListError("Không thể tham gia livestream này. Có thể buổi phát đã kết thúc.");
+            void refreshLives();
+        }
+    }
 
     const entries = useMemo<VideoEntry[]>(() => {
         const result = posts.flatMap(post => post.media.filter(media => media.type.startsWith("video/")).map(media => ({ post, media })));
@@ -216,6 +268,7 @@ export default function VideoCenter() {
     const avatar = user?.avatar;
 
     return <section className="home-video-center" aria-label="Video">
+        {liveSession ? <LiveViewer {...liveSession} onClose={() => { setLiveSession(null); void refreshLives(); }} /> : <>
         <div className="home-video-sticky">
         <form className="home-video-composer card border-0 shadow-sm" onSubmit={event => void submitVideo(event)}>
             <div className="home-video-compose-top">
@@ -227,7 +280,7 @@ export default function VideoCenter() {
             <div className="home-video-compose-bottom">
                 <div className="home-video-compose-tools">
                     <button type="button" onClick={() => fileInput.current?.click()} disabled={uploading}><Upload className="home-video-icon-upload" size={14} /> Tải video</button>
-                    <button type="button" onClick={() => announce("Tính năng phát trực tiếp chưa được hỗ trợ.")}><Radio className="home-video-icon-live" size={14} /> Trực tiếp</button>
+                    <button type="button" onClick={() => setLiveSetupOpen(true)}><Radio className="home-video-icon-live" size={14} /> Trực tiếp</button>
                 </div>
                 <label className="home-video-privacy"><select aria-label="Quyền riêng tư" value={privacy} onChange={event => setPrivacy(event.target.value as PostPrivacy)} disabled={uploading}><option value="public">Công khai</option><option value="friends">Bạn bè</option><option value="private">Chỉ mình tôi</option></select></label>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={!videoFile || uploading}>{uploading ? `Đăng ${uploadProgress}%` : "➤ Đăng"}</button>
@@ -238,8 +291,19 @@ export default function VideoCenter() {
 
         <div className="home-video-heading"><h1>Video mới đăng gần đây</h1><label>Sắp xếp theo:<select value={sort} onChange={event => setSort(event.target.value as "random" | "popular" | "latest")}><option value="random">Ngẫu nhiên</option><option value="popular">Phổ biến nhất</option><option value="latest">Mới nhất</option></select></label></div>
         </div>
+        {(activeLives.length > 0 || liveListError) && <section className="home-live-discovery" aria-label="Livestream đang phát">
+            <div className="home-live-discovery-heading"><h2><Radio size={17} /> Đang phát trực tiếp</h2><button type="button" onClick={() => void refreshLives()}>Làm mới</button></div>
+            {liveListError && <p className="home-live-discovery-error" role="alert">{liveListError}</p>}
+            <div className="home-live-discovery-list">{activeLives.map(live => <button type="button" className="home-live-discovery-card" key={live.id} onClick={() => void watchLivestream(live)}>
+                <span className="home-live-discovery-avatar">{live.host.avatar ? <img src={live.host.avatar} alt="" /> : live.host.name.slice(0, 1)}</span>
+                <span className="home-live-discovery-copy"><strong>{live.title}</strong><small>{live.host.name} · {live.viewerCount} người xem</small></span>
+                <span className="home-live-badge"><i /> LIVE</span>
+            </button>)}</div>
+        </section>}
         {error && <div className="alert alert-danger d-flex align-items-center justify-content-between" role="alert"><span>{error}</span><button type="button" className="btn btn-sm btn-light-danger" onClick={() => { setLoading(true); setError(""); void loadPosts().catch(() => setError("Không tải được video. Hãy thử lại.")).finally(() => setLoading(false)); }}>Thử lại</button></div>}
         {loading ? <div className="home-video-empty card" role="status">Đang tải video…</div> : entries.length === 0 ? <div className="home-video-empty card"><Clapperboard size={28} /><h2>Chưa có video</h2><p>Video trong các bài viết sẽ xuất hiện tại đây.</p></div> : entries.map(({ post, media }, index) => <VideoCard key={`${post.id}-${media.id}-${index}`} post={post} media={media} canManage={Boolean(user && user.id === post.author.id && post.canEdit)} updatePost={updatePost} removePost={postId => setPosts(current => current.filter(item => item.id !== postId))} replacePost={updated => setPosts(current => current.map(item => item.id === updated.id ? updated : item))} announce={announce} />)}
         {!loading && cursor && <div ref={loadMoreSentinel} className="home-video-load-sentinel" aria-live="polite">{loadingMore ? "Đang tải video…" : ""}</div>}
+        </>}
+        <LiveSetupModal isOpen={liveSetupOpen} onClose={() => setLiveSetupOpen(false)} onStart={beginLivestream} />
     </section>;
 }
